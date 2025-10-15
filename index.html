@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Camera Number → Words</title>
+  <meta name="description" content="Capture or upload a photo of a number (e.g., 123) and convert it to words (one hundred twenty-three). Works fully offline after load." />
+  <style>
+    body { font-family: system-ui, sans-serif; background:#0b1020; color:#e9eef5; margin:0; padding:20px; display:flex; flex-direction:column; align-items:center; }
+    h1 { margin-bottom:10px; }
+    video, img { width:100%; max-width:400px; border-radius:10px; margin-top:10px; }
+    canvas { display:none; }
+    button, label { background:#1a2446; color:#fff; border:none; border-radius:8px; padding:10px 14px; margin:5px; cursor:pointer; font-weight:600; }
+    button.primary { background:linear-gradient(90deg,#8b5cf6,#22c55e); color:#111; }
+    button.danger { background:#3b1f28; color:#ffd6de; }
+    #status { margin-top:10px; font-size:14px; color:#95a3b3; }
+    #result { margin-top:10px; background:#111831; padding:10px; border-radius:8px; width:100%; max-width:400px; }
+  </style>
+</head>
+<body>
+  <h1>Camera Number → Words</h1>
+  <p>Capture or upload an image showing digits (e.g., 123) and convert to words. Works entirely in your browser.</p>
+
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas"></canvas>
+  <img id="photo" alt="Captured image" />
+
+  <div>
+    <button id="startCamera" class="primary">Start Camera</button>
+    <button id="capture">Capture</button>
+    <label>
+      Upload <input type="file" id="fileInput" accept="image/*" hidden />
+    </label>
+    <button id="clear" class="danger">Clear</button>
+  </div>
+
+  <button id="recognize" class="primary">Recognize Number</button>
+  <div id="status"></div>
+
+  <div id="result">
+    <div><strong>Digits:</strong> <span id="digits">—</span></div>
+    <div><strong>Words:</strong> <span id="words"></span></div>
+  </div>
+
+  <p style="font-size:12px;color:#95a3b3;text-align:center;max-width:400px">If camera is blocked, allow camera permission in your browser settings or upload an image instead.</p>
+
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.0.5/dist/tesseract.min.js"></script>
+  <script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const photo = document.getElementById('photo');
+    const digits = document.getElementById('digits');
+    const words = document.getElementById('words');
+    const statusEl = document.getElementById('status');
+
+    function status(msg){ statusEl.textContent = msg; }
+
+    document.getElementById('startCamera').onclick = async ()=>{
+      try{
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video:{ facingMode:{ ideal:'environment' } },
+          audio:false
+        });
+        video.srcObject = stream;
+        await video.play();
+        status('Camera started.');
+      }catch(e){
+        console.warn(e);
+        status('Camera blocked or unavailable. Please allow access or use Upload.');
+      }
+    };
+
+    document.getElementById('capture').onclick = ()=>{
+      if(!video.videoWidth){ status('Camera not active.'); return; }
+      canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video,0,0,canvas.width,canvas.height);
+      const data = canvas.toDataURL('image/png');
+      photo.src = data;
+      status('Snapshot captured.');
+    };
+
+    document.getElementById('fileInput').onchange = (e)=>{
+      const file = e.target.files[0];
+      if(!file) return;
+      const reader = new FileReader();
+      reader.onload = ()=>{ photo.src = reader.result; status('Image loaded.'); };
+      reader.readAsDataURL(file);
+    };
+
+    document.getElementById('clear').onclick = ()=>{
+      photo.src=''; digits.textContent='—'; words.textContent=''; status('Cleared.');
+    };
+
+    async function recognize(){
+      if(!photo.src){ status('No image to process.'); return; }
+      status('Recognizing...');
+      try{
+        const { createWorker } = Tesseract;
+        const worker = await createWorker('eng', 1, { logger: m => status(m.status + (m.progress? ' '+(m.progress*100|0)+'%' : '')) });
+        await worker.setParameters({ tessedit_char_whitelist: '0123456789', user_defined_dpi: '150' });
+        const result = await worker.recognize(photo);
+        await worker.terminate();
+        const raw = (result.data.text||'').trim();
+        const onlyDigits = (raw.match(/\d+/g)||[]).join('');
+        if(!onlyDigits){ digits.textContent='—'; words.textContent='No digits found. Try clearer image.'; status('No digits found.'); return; }
+        digits.textContent = onlyDigits;
+        words.textContent = numberToWords(onlyDigits);
+        status('Done!');
+      }catch(e){ console.error(e); status('Recognition failed. Try again.'); }
+    }
+
+    document.getElementById('recognize').onclick = recognize;
+
+    function numberToWords(numStr){
+      numStr = numStr.replace(/^0+(?!$)/,'');
+      const below20 = ['','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen'];
+      const tens = ['','','twenty','thirty','forty','fifty','sixty','seventy','eighty','ninety'];
+      const units = [ ['quadrillion',1e15], ['trillion',1e12], ['billion',1e9], ['million',1e6], ['thousand',1e3], ['',1] ];
+      function chunkToWords(n){
+        let s='';
+        if(n>=100){ s+=below20[Math.floor(n/100)]+' hundred '; n%=100; }
+        if(n>=20){ s+=tens[Math.floor(n/10)]+' '; if(n%10) s+=below20[n%10]; }
+        else if(n>0){ s+=below20[n]; }
+        return s.trim();
+      }
+      let n=Number(numStr); if(!n) return 'zero';
+      let out='';
+      for(const [name,val] of units){
+        if(n>=val){ const q=Math.floor(n/val); n%=val; out+=chunkToWords(q)+' '+name+' '; }
+      }
+      return out.replace(/\s+/g,' ').trim();
+    }
+  </script>
+</body>
+</html>
